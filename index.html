@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Dojo Fenix — Sensei Genesio</title>
+<meta name="description" content="Jogo de luta do Dojo Fenix: vença os 5 desafiantes do Sensei Genesio. Funciona offline depois da primeira abertura.">
+<meta name="theme-color" content="#3e2723">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dojo Fenix">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#241612; }
+  body {
+    position:fixed; inset:0;
+    display:flex; align-items:center; justify-content:center;
+    font-family:-apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    touch-action:none; overscroll-behavior:none;
+    -webkit-user-select:none; user-select:none;
+    -webkit-touch-callout:none;
+  }
+  #wrap { position:relative; }
+  canvas { display:block; background:#f3e2c7; touch-action:none; }
+  #girar {
+    position:fixed; inset:0; z-index:20; display:none;
+    background:#3e2723; color:#fff8e1; text-align:center;
+    flex-direction:column; align-items:center; justify-content:center; gap:14px;
+    padding:24px;
+  }
+  #girar .fone { font-size:64px; line-height:1; transform:rotate(90deg); }
+  #girar h1 { font-size:26px; color:#ffca28; }
+  #girar p { font-size:17px; max-width:340px; line-height:1.45; }
+  @media (orientation: portrait) { #girar { display:flex; } }
+  #instalar {
+    position:fixed; z-index:15; left:50%; transform:translateX(-50%);
+    bottom:calc(8px + env(safe-area-inset-bottom));
+    background:rgba(38,50,56,.92); color:#fff8e1; border:1px solid #ffca28;
+    border-radius:999px; padding:8px 16px; font-size:14px; white-space:nowrap;
+    display:none; cursor:pointer;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="jogo" width="1280" height="720"></canvas></div>
+
+<div id="girar">
+  <div class="fone">📱</div>
+  <h1>Dojo Fenix</h1>
+  <p>Vire o iPhone deitado (paisagem) para lutar no tatame do Sensei Genesio. Oss!</p>
+</div>
+
+<div id="instalar">Para jogar em tela cheia: Compartilhar&nbsp;⬆ → <b>Adicionar à Tela de Início</b> ✕</div>
+
+<script>
+"use strict";
+/* Dojo Fenix — Sensei Genesio (versão iOS/PWA)
+   Porte fiel do jogo Android original: mesmos lutadores, kimono e faixa preta,
+   placa "Dojo Fenix / Sensei Genesio", controles, 5 desafiantes, arte e sons
+   gerados só para este jogo. Progresso salvo no aparelho (localStorage). */
+
+const W = 1280, H = 720;
+const canvas = document.getElementById('jogo');
+const ctx = canvas.getContext('2d');
+
+function fitCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+  canvas.style.width  = Math.floor(W * scale) + 'px';
+  canvas.style.height = Math.floor(H * scale) + 'px';
+  canvas.width  = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', fitCanvas);
+window.addEventListener('orientationchange', () => setTimeout(fitCanvas, 60));
+fitCanvas();
+
+// ---------- persistência ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('dojoFenix.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('dojoFenix.' + k, JSON.stringify(v)); } catch (e) {} }
+};
+
+// ---------- sons (WebAudio, só depois de um toque) ----------
+let audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function tone(freq, dur, type, vol, slideTo, delay) {
+  if (!soundOn || !audioCtx) return;
+  const t0 = audioCtx.currentTime + (delay || 0);
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type || 'square';
+  o.frequency.setValueAtTime(freq, t0);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+  g.gain.setValueAtTime(vol || 0.06, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+function noiseHit(dur, vol, freq) {
+  if (!soundOn || !audioCtx) return;
+  const n = Math.floor(audioCtx.sampleRate * dur);
+  const buf = audioCtx.createBuffer(1, n, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 900;
+  const g = audioCtx.createGain(); g.gain.value = vol || 0.18;
+  src.connect(f).connect(g).connect(audioCtx.destination);
+  src.start();
+}
+const sfx = {
+  swing()  { noiseHit(0.09, 0.05, 2600); },
+  hit()    { noiseHit(0.13, 0.22, 750); tone(150, 0.13, 'triangle', 0.14, 60); },
+  block()  { tone(880, 0.08, 'square', 0.05, 660); },
+  jump()   { tone(320, 0.16, 'sine', 0.05, 640); },
+  click()  { tone(740, 0.07, 'square', 0.045); },
+  ko()     { tone(392, 0.22, 'square', 0.08); tone(262, 0.4, 'square', 0.08, 196, 0.2); },
+  win()    { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, 'triangle', 0.09, null, i * 0.13)); },
+  lose()   { [392, 330, 262].forEach((f, i) => tone(f, 0.26, 'triangle', 0.08, null, i * 0.16)); }
+};
+
+// ---------- lógica de combate (idêntica à do Android) ----------
+class Fighter {
+  constructor() { this.reset(420, 1); this.wins = 0; this.speed = 330; this.dmgScale = 1; }
+  reset(nx, nf) {
+    this.x = nx; this.y = 0; this.vx = 0; this.vy = 0; this.hp = 100; this.facing = nf;
+    this.crouch = false; this.grounded = true; this.blocking = false;
+    this.attack = 0; this.attackT = 0; this.hurtT = 0; this.cooldown = 0;
+    this.hasHit = false; this.ko = false;
+  }
+  busy() { return this.attack !== 0 || this.hurtT > 0 || this.ko; }
+  startAttack(type) {
+    if (this.busy() || this.cooldown > 0 || this.crouch) return false;
+    this.attack = type; this.attackT = 0; this.hasHit = false; return true;
+  }
+  jump() {
+    if (!this.grounded || this.busy() || this.crouch) return false;
+    this.vy = -980; this.grounded = false; return true;
+  }
+  attackRange() { return this.attack === 1 ? 105 : 145; }
+  attackDamage() { return (this.attack === 1 ? 6 : 11) * this.dmgScale; }
+  inHitWindow() {
+    if (this.attack === 1) return this.attackT >= 0.10 && this.attackT <= 0.20;
+    if (this.attack === 2) return this.attackT >= 0.24 && this.attackT <= 0.40;
+    return false;
+  }
+  update(dt) {
+    if (this.cooldown > 0) this.cooldown -= dt;
+    if (this.hurtT > 0) this.hurtT -= dt;
+    if (this.attack !== 0) {
+      this.attackT += dt;
+      const dur = this.attack === 1 ? 0.34 : 0.58;
+      if (this.attackT >= dur) {
+        const done = this.attack;
+        this.attack = 0; this.attackT = 0;
+        this.cooldown = done === 1 ? 0.05 : 0.12;
+      }
+    }
+    if (!this.grounded) {
+      this.vy += 2500 * dt; this.y += this.vy * dt;
+      if (this.y >= 0) { this.y = 0; this.vy = 0; this.grounded = true; }
+    }
+    this.x += this.vx * dt;
+    if (this.x < 130) this.x = 130;
+    if (this.x > 1150) this.x = 1150;
+    this.blocking = this.crouch && this.grounded && this.attack === 0 && !this.ko;
+  }
+  tryHit(foe) {
+    if (this.attack === 0 || this.hasHit || !this.inHitWindow() || foe.ko) return 0;
+    const dx = (foe.x - this.x) * this.facing;
+    const dy = Math.abs(foe.y - this.y);
+    if (dx < 20 || dx > this.attackRange() || dy > 130) return 0;
+    this.hasHit = true;
+    let dmg = this.attackDamage();
+    if (foe.blocking) {
+      dmg *= 0.2;
+      foe.vx = this.facing * 60;
+    } else {
+      foe.hurtT = this.attack === 1 ? 0.22 : 0.34;
+      foe.attack = 0;
+      foe.vx = this.facing * (this.attack === 1 ? 140 : 260);
+      if (!foe.grounded) foe.vy = Math.min(foe.vy, -220);
+    }
+    foe.hp -= dmg;
+    if (foe.hp <= 0) { foe.hp = 0; foe.ko = true; foe.crouch = false; }
+    return dmg;
+  }
+}
+
+const foes = [
+  { name:'Rafa',          belt:'Faixa Branca',  quote:'Vou mostrar o que aprendi!',              kimono:'#bbdefb', beltColor:'#ffffff', speed:250, aggression:0.35, blockChance:0.05, dmgScale:0.75, reaction:0.55 },
+  { name:'Bia',           belt:'Faixa Amarela', quote:'Não subestime minha velocidade!',         kimono:'#fff9c4', beltColor:'#fdd835', speed:285, aggression:0.48, blockChance:0.14, dmgScale:0.85, reaction:0.45 },
+  { name:'Caio',          belt:'Faixa Verde',   quote:'Meu chute vem de longe!',                 kimono:'#c8e6c9', beltColor:'#2e7d32', speed:305, aggression:0.58, blockChance:0.24, dmgScale:0.95, reaction:0.36 },
+  { name:'Marina',        belt:'Faixa Marrom',  quote:'Quase lá... passe por mim!',              kimono:'#f8bbd0', beltColor:'#6d4c41', speed:330, aggression:0.70, blockChance:0.36, dmgScale:1.05, reaction:0.28 },
+  { name:'Mestre Sombra', belt:'Faixa Preta',   quote:'Só o verdadeiro aluno do Sensei me vence.', kimono:'#37474f', beltColor:'#b71c1c', speed:355, aggression:0.85, blockChance:0.48, dmgScale:1.18, reaction:0.20 }
+];
+
+const MENU=0, HOW=1, SELECT=2, FIGHT=3, PAUSE=4, RESULT=5, CHAMPION=6;
+let state = MENU, foeIndex = 0;
+let unlocked  = Math.min(store.get('unlocked', 0), foes.length - 1);
+let totalWins = store.get('wins', 0);
+let soundOn   = store.get('sound', true);
+let playerWonFight = false;
+const player = new Fighter(), enemy = new Fighter();
+let time = 0, roundTimer = 60, introT = 0, endT = 0, aiT = 0, shake = 0, flashT = 0;
+let roundNum = 1, banner = '', bannerT = 0;
+let kLeft = false, kRight = false, kCrouch = false;
+let btns = [], parts = [];
+
+function save() {
+  store.set('unlocked', unlocked);
+  store.set('wins', totalWins);
+  store.set('sound', soundOn);
+}
+function startFight(idx) {
+  foeIndex = idx;
+  player.wins = 0; enemy.wins = 0; roundNum = 1;
+  player.dmgScale = 1; player.speed = 335;
+  enemy.speed = foes[idx].speed; enemy.dmgScale = foes[idx].dmgScale;
+  startRound();
+  state = FIGHT;
+}
+function startRound() {
+  player.reset(420, 1); enemy.reset(860, -1);
+  roundTimer = 60; introT = 1.4; endT = 0; aiT = 0.4;
+  banner = 'ROUND ' + roundNum; bannerT = 1.4;
+  parts = [];
+  kLeft = kRight = kCrouch = false;
+}
+function endRound(playerWon) {
+  if (playerWon) player.wins++; else enemy.wins++;
+  banner = 'K.O.!'; bannerT = 1.8;
+  endT = 1.8;
+  sfx.ko();
+}
+
+function update(dt) {
+  time += dt;
+  if (shake > 0) shake = Math.max(0, shake - dt * 30);
+  if (flashT > 0) flashT -= dt;
+  if (bannerT > 0) { bannerT -= dt; if (bannerT <= 0 && state === FIGHT && endT === 0) banner = ''; }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const q = parts[i];
+    q.life -= dt; q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 900 * dt;
+    if (q.life <= 0) parts.splice(i, 1);
+  }
+  if (state !== FIGHT) return;
+
+  if (introT > 0) {
+    introT -= dt;
+    if (introT <= 0) { banner = 'LUTEM!'; bannerT = 0.6; }
+    return;
+  }
+  if (endT > 0) {
+    endT -= dt;
+    player.vx *= 0.85; enemy.vx *= 0.85;
+    player.update(dt); enemy.update(dt);
+    if (endT <= 0) {
+      if (player.wins >= 2 || enemy.wins >= 2) {
+        playerWonFight = player.wins >= 2;
+        if (playerWonFight) {
+          totalWins++;
+          if (foeIndex === unlocked && unlocked < foes.length - 1) unlocked++;
+          save();
+          state = (foeIndex === foes.length - 1) ? CHAMPION : RESULT;
+          sfx.win();
+        } else { state = RESULT; sfx.lose(); }
+      } else { roundNum++; startRound(); }
+    }
+    return;
+  }
+  roundTimer -= dt;
+  if (roundTimer <= 0) {
+    roundTimer = 0;
+    endRound(player.hp >= enemy.hp);
+    banner = 'TEMPO!'; bannerT = 1.8;
+    return;
+  }
+
+  player.crouch = kCrouch;
+  if (!player.busy() && player.grounded && !player.crouch) {
+    player.vx = (kLeft ? -player.speed : 0) + (kRight ? player.speed : 0);
+  } else if (player.grounded && player.attack === 0 && player.hurtT <= 0) player.vx = 0;
+  else if (player.hurtT > 0) player.vx *= 0.88;
+
+  ai(dt);
+
+  player.facing = enemy.x >= player.x ? 1 : -1;
+  enemy.facing = player.x >= enemy.x ? 1 : -1;
+  player.update(dt); enemy.update(dt);
+  const dx = enemy.x - player.x;
+  if (Math.abs(dx) < 72 && Math.abs(player.y - enemy.y) < 90) {
+    const push = (72 - Math.abs(dx)) / 2 * (dx >= 0 ? 1 : -1);
+    player.x -= push; enemy.x += push;
+  }
+  const d1 = player.tryHit(enemy);
+  if (d1 > 0) onHit(enemy, d1);
+  const d2 = enemy.tryHit(player);
+  if (d2 > 0) onHit(player, d2);
+  if (enemy.ko && endT === 0) endRound(true);
+  else if (player.ko && endT === 0) endRound(false);
+}
+
+function onHit(victim, dmg) {
+  shake = Math.min(10, 3 + dmg * 0.5);
+  flashT = 0.08;
+  if (victim.blocking) sfx.block(); else sfx.hit();
+  const gx = victim.x, gy = 470 + victim.y - 150;
+  for (let i = 0; i < 10; i++) {
+    parts.push({
+      x: gx, y: gy,
+      vx: (Math.random() - 0.5) * 420, vy: -Math.random() * 320,
+      life: 0.45, color: victim.blocking ? '#90caf9' : '#ffca28'
+    });
+  }
+}
+
+function ai(dt) {
+  const o = foes[foeIndex];
+  if (enemy.busy()) {
+    if (enemy.hurtT > 0) enemy.vx *= 0.88;
+    else if (enemy.grounded) enemy.vx = 0;
+    return;
+  }
+  const dist = Math.abs(player.x - enemy.x);
+  const dir = player.x > enemy.x ? 1 : -1;
+  aiT -= dt;
+  if (player.attack !== 0 && dist < 190 && Math.random() < o.blockChance * dt * 14) {
+    enemy.crouch = true; enemy.vx = 0; aiT = Math.max(aiT, 0.30); return;
+  }
+  if (aiT > 0) return;
+  enemy.crouch = false;
+  aiT = o.reaction * (0.7 + Math.random() * 0.7);
+  const r = Math.random();
+  if (dist > 150) {
+    enemy.vx = dir * enemy.speed * (0.75 + o.aggression * 0.35);
+    if (r < 0.10 + o.aggression * 0.10) enemy.jump();
+  } else if (dist > 105) {
+    if (r < o.aggression) { enemy.vx = 0; if (enemy.startAttack(2)) sfx.swing(); }
+    else enemy.vx = dir * enemy.speed * 0.8;
+  } else {
+    if (r < o.aggression * 0.75) { enemy.vx = 0; if (enemy.startAttack(Math.random() < 0.55 ? 1 : 2)) sfx.swing(); }
+    else if (r < o.aggression * 0.75 + 0.16) { enemy.crouch = true; enemy.vx = 0; }
+    else if (r < o.aggression * 0.75 + 0.26) enemy.vx = -dir * enemy.speed * 0.85;
+    else enemy.vx = dir * enemy.speed * 0.5;
+  }
+}
+
+// ---------- desenho (mesma arte do Android, 1280x720) ----------
+function rect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
+function text(s, x, y, size, color, align, bold) {
+  ctx.fillStyle = color;
+  ctx.font = (bold ? 'bold ' : '') + size + 'px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(s, x, y);
+}
+function textFit(s, x, y, maxW, size, color, align, bold) {
+  let sz = size;
+  ctx.font = (bold ? 'bold ' : '') + sz + 'px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+  while (ctx.measureText(s).width > maxW && sz > 12) {
+    sz -= 1;
+    ctx.font = (bold ? 'bold ' : '') + sz + 'px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+  }
+  text(s, x, y, sz, color, align, bold);
+}
+function line(x1, y1, x2, y2, w, color) {
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+}
+function circle(x, y, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+}
+function roundRectPath(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawFlame(x, y, s) {
+  ctx.fillStyle = '#ff7043';
+  ctx.beginPath();
+  ctx.moveTo(x, y - 34 * s);
+  ctx.quadraticCurveTo(x + 24 * s, y - 4 * s, x + 12 * s, y + 20 * s);
+  ctx.quadraticCurveTo(x, y + 32 * s, x - 12 * s, y + 20 * s);
+  ctx.quadraticCurveTo(x - 24 * s, y - 4 * s, x, y - 34 * s);
+  ctx.fill();
+  ctx.fillStyle = '#ffca28';
+  ctx.beginPath();
+  ctx.moveTo(x, y - 14 * s);
+  ctx.quadraticCurveTo(x + 13 * s, y + 4 * s, x, y + 22 * s);
+  ctx.quadraticCurveTo(x - 13 * s, y + 4 * s, x, y - 14 * s);
+  ctx.fill();
+}
+
+function drawDojo() {
+  rect(0, 0, 1280, 470, '#f3e2c7');                              // parede
+  for (let i = 0; i < 9; i++) rect(i * 160, 116, 6, 354, '#d9b98a'); // painéis
+  rect(0, 0, 1280, 116, '#3e2723');                              // viga / faixa do HUD
+  rect(0, 116, 1280, 5, '#ffca28');
+  for (let i = 0; i < 2; i++) {                                  // janelas
+    const wx = i === 0 ? 70 : 1050;
+    rect(wx, 150, 160, 170, '#8d6e63'); rect(wx + 10, 160, 140, 150, '#b3e5fc');
+    line(wx + 80, 160, wx + 80, 310, 6, '#8d6e63');
+    line(wx + 10, 235, wx + 150, 235, 6, '#8d6e63');
+    circle(wx + 112, 192, 19, '#fff59d');
+  }
+  for (let i = 0; i < 2; i++) {                                  // faixas laterais
+    const bx = i === 0 ? 268 : 946;
+    rect(bx, 140, 66, 180, '#b71c1c'); rect(bx, 140, 66, 12, '#ffca28');
+    drawFlame(bx + 33, 205, 0.9);
+    text('FENIX', bx + 33, 292, 20, '#ffecb3', 'center', true);
+  }
+  // PLACA principal
+  rect(390, 132, 500, 170, '#3e2723');
+  ctx.strokeStyle = '#ffca28'; ctx.lineWidth = 6;
+  ctx.strokeRect(402, 144, 476, 146);
+  drawFlame(640, 168, 0.55);
+  text('Dojo Fenix', 640, 238, 66, '#ffca28', 'center', true);
+  text('Sensei Genesio', 640, 278, 34, '#fff8e1', 'center', true);
+  // tatame
+  rect(0, 470, 1280, 250, '#7cb342');
+  rect(0, 470, 1280, 14, '#558b2f');
+  for (let i = 0; i <= 8; i++) line(i * 160, 484, i * 160 - 60, 720, 4, '#689f38');
+  line(0, 560, 1280, 560, 4, '#689f38');
+  line(0, 645, 1280, 645, 4, '#689f38');
+  rect(110, 500, 1060, 8, '#fff9c4');
+  // alunos assistindo, acima dos botões
+  for (let i = 0; i < 5; i++) {
+    const ax = 60 + i * 52, bob = Math.sin(time * 2 + i) * 2;
+    circle(ax, 494 + bob, 14, '#5d4037');
+    rect(ax - 16, 507 + bob, 32, 28, '#efebe9');
+    rect(ax - 16, 524 + bob, 32, 7, '#8d6e63');
+    const bx2 = 1220 - i * 52;
+    circle(bx2, 494 - bob, 14, '#5d4037');
+    rect(bx2 - 16, 507 - bob, 32, 28, '#efebe9');
+    rect(bx2 - 16, 524 - bob, 32, 7, '#8d6e63');
+  }
+}
+
+function drawFighter(f, kimono, belt, isPlayer) {
+  const groundY = 600;
+  const fx = f.x, fy = groundY + f.y;
+  const dir = f.facing;
+  ctx.fillStyle = 'rgba(0,0,0,0.27)';
+  ctx.beginPath(); ctx.ellipse(fx, groundY + 19, 62, 11, 0, 0, Math.PI * 2); ctx.fill();
+  if (f.ko) {
+    line(fx - 95 * dir, fy - 16, fx + 70 * dir, fy - 16, 34, kimono);
+    circle(fx + 92 * dir, fy - 20, 24, '#ffcc99');
+    line(fx - 30 * dir, fy - 24, fx - 30 * dir, fy - 4, 12, belt);
+    text('★ ★', fx + 92 * dir, fy - 58, 30, '#ffca28', 'center', true);
+    return;
+  }
+  const crouchDrop = f.crouch ? 52 : 0;
+  const bounce = (f.grounded && !f.crouch && f.attack === 0)
+    ? Math.sin(time * 7 + (isPlayer ? 0 : 2)) * 4 : 0;
+  const hipY = fy - 118 + crouchDrop + bounce;
+  const shY  = fy - 205 + crouchDrop + bounce;
+  const headY = shY - 42;
+  const lean = f.hurtT > 0 ? -16 * dir : (f.attack === 2 ? 10 * dir : 0);
+  const shX = fx + lean;
+  // pernas (calça do kimono)
+  if (f.attack === 2) {
+    const ext = f.inHitWindow() ? 1
+      : (f.attackT < 0.24 ? f.attackT / 0.24 : Math.max(0, (0.58 - f.attackT) / 0.18));
+    line(fx, hipY, fx - 16 * dir, fy, 30, kimono);
+    line(fx, hipY, fx + (52 + 78 * ext) * dir, hipY - 38 * ext, 30, kimono);
+    circle(fx + (58 + 82 * ext) * dir, hipY - 40 * ext, 15, '#ffcc99');
+  } else if (!f.grounded) {
+    line(fx, hipY, fx + 42 * dir, hipY + 62, 30, kimono);
+    line(fx, hipY, fx - 34 * dir, hipY + 74, 30, kimono);
+  } else if (f.crouch) {
+    line(fx, hipY, fx + 58 * dir, fy - 6, 30, kimono);
+    line(fx, hipY, fx - 52 * dir, fy - 6, 30, kimono);
+  } else {
+    const step = Math.abs(f.vx) > 20 ? Math.sin(time * 13) * 22 : 0;
+    line(fx, hipY, fx + (34 + step) * dir, fy, 30, kimono);
+    line(fx, hipY, fx - (34 - step) * dir, fy, 30, kimono);
+  }
+  // torso do kimono
+  line(fx, hipY + 8, shX, shY, 58, kimono);
+  line(shX - 14 * dir, shY + 4, fx + 8 * dir, hipY - 26, 7, '#9e9e9e');
+  line(shX + 16 * dir, shY + 4, fx + 8 * dir, hipY - 26, 7, '#9e9e9e');
+  // faixa + pontas
+  line(fx - 30, hipY - 14, fx + 30, hipY - 14, 17, belt);
+  const sway = Math.sin(time * 6) * 5;
+  line(fx + 10 * dir, hipY - 8, fx + (20 + sway) * dir, hipY + 34, 10, belt);
+  line(fx + 2 * dir, hipY - 8, fx + (2 + sway) * dir, hipY + 38, 10, belt);
+  // braços
+  if (f.attack === 1) {
+    const ext = f.inHitWindow() ? 1
+      : (f.attackT < 0.10 ? f.attackT / 0.10 : Math.max(0, (0.34 - f.attackT) / 0.14));
+    line(shX, shY + 12, shX + (46 + 58 * ext) * dir, shY + 8, 24, kimono);
+    circle(shX + (52 + 62 * ext) * dir, shY + 8, 16, '#ffcc99');
+    line(shX, shY + 16, shX + 22 * dir, shY + 52, 24, kimono);
+    circle(shX + 26 * dir, shY + 56, 14, '#ffcc99');
+  } else if (f.crouch) { // guarda de defesa
+    line(shX, shY + 12, shX + 40 * dir, shY + 34, 24, kimono);
+    line(shX, shY + 16, shX + 34 * dir, shY + 58, 24, kimono);
+    circle(shX + 44 * dir, shY + 36, 15, '#ffcc99');
+    circle(shX + 38 * dir, shY + 60, 15, '#ffcc99');
+    ctx.strokeStyle = 'rgba(144,202,249,0.53)'; ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(fx + 40 * dir, (shY - 24 + hipY + 44) / 2, 46, (hipY + 44 - (shY - 24)) / 2,
+      0, dir > 0 ? -70 * Math.PI / 180 : 110 * Math.PI / 180,
+         dir > 0 ?  70 * Math.PI / 180 : 250 * Math.PI / 180);
+    ctx.stroke();
+  } else if (f.hurtT > 0) {
+    line(shX, shY + 12, shX - 40 * dir, shY - 16, 24, kimono);
+    line(shX, shY + 16, shX + 8 * dir, shY + 58, 24, kimono);
+    circle(shX - 44 * dir, shY - 20, 14, '#ffcc99');
+  } else { // guarda quicando
+    const g = Math.sin(time * 7 + (isPlayer ? 0 : 2)) * 6;
+    line(shX, shY + 12, shX + 44 * dir, shY + 26 + g, 24, kimono);
+    line(shX, shY + 16, shX + 30 * dir, shY + 58 - g, 24, kimono);
+    circle(shX + 48 * dir, shY + 28 + g, 15, '#ffcc99');
+    circle(shX + 34 * dir, shY + 60 - g, 15, '#ffcc99');
+  }
+  // cabeça
+  circle(shX + 6 * dir, headY, 27, '#ffcc99');
+  ctx.fillStyle = isPlayer ? '#263238' : '#4e342e';
+  ctx.beginPath();
+  ctx.ellipse(shX + 6 * dir, headY - 7, 27, 23, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+  if (isPlayer) { // faixa vermelha na testa do herói
+    line(shX + 6 * dir - 26, headY - 12, shX + 6 * dir + 26, headY - 12, 9, '#b71c1c');
+    line(shX + 6 * dir - 24, headY - 10, shX + 6 * dir - (40 + sway), headY + 22, 7, '#b71c1c');
+  }
+  circle(shX + 18 * dir, headY + 2, 3.6, '#212121');
+  if (f.hurtT > 0) text('>', shX + 20 * dir, headY + 8, 26, '#212121', 'center', true);
+}
+
+function healthBar(x, y, w, hp, right, name, sub, wins) {
+  text(name, right ? x + w : x, y - 10, 28, '#ffffff', right ? 'right' : 'left', true);
+  rect(x - 3, y - 3, w + 6, 30, '#111111');
+  const fw = w * Math.max(0, hp) / 100;
+  const col = hp > 50 ? '#66bb6a' : (hp > 25 ? '#ffca28' : '#ef5350');
+  rect(right ? x + w - fw : x, y, fw, 24, col);
+  for (let i = 0; i < 2; i++) {
+    circle(right ? x + w - 14 - i * 36 : x + 14 + i * 36, y + 44, 10,
+      i < wins ? '#ffca28' : '#78909c');
+  }
+  text(sub, right ? x + w - 76 : x + 76, y + 52, 22, '#ffecb3', right ? 'right' : 'left', false);
+}
+
+const pressedIds = new Set();
+function addBtn(x, y, w, h, label, id, bg, fg, size) {
+  btns.push({ x, y, w, h, label, id });
+  ctx.save();
+  if (pressedIds.has(id)) ctx.globalAlpha = 0.65;
+  ctx.fillStyle = bg;
+  roundRectPath(x, y, w, h, 18); ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+  roundRectPath(x, y, w, h, 18); ctx.stroke();
+  ctx.restore();
+  text(label, x + w / 2, y + h / 2 + size * 0.36, size, fg, 'center', true);
+}
+
+function drawHud() {
+  healthBar(36, 44, 470, player.hp, false, 'VOCÊ', 'Faixa Preta — Dojo Fenix', player.wins);
+  healthBar(774, 44, 470, enemy.hp, true, foes[foeIndex].name, foes[foeIndex].belt, enemy.wins);
+  rect(590, 10, 100, 64, '#263238');
+  ctx.strokeStyle = '#ffca28'; ctx.lineWidth = 3;
+  ctx.strokeRect(590, 10, 100, 64);
+  text(String(Math.ceil(roundTimer)), 640, 58, 44,
+    roundTimer <= 10 ? '#ef5350' : '#ffffff', 'center', true);
+  text('Luta ' + (foeIndex + 1) + ' de ' + foes.length, 640, 102, 22, '#ffca28', 'center', true);
+  addBtn(529, 640, 104, 56, soundOn ? 'SOM' : 'MUDO', 91, 'rgba(38,50,56,0.67)', '#ffffff', 22);
+  addBtn(647, 640, 104, 56, 'II', 90, 'rgba(38,50,56,0.67)', '#ffffff', 28);
+}
+
+function drawControls() {
+  addBtn(36,   552, 118, 132, '◀', 1, 'rgba(38,50,56,0.70)', '#ffffff', 54);
+  addBtn(172,  552, 118, 132, '▶', 2, 'rgba(38,50,56,0.70)', '#ffffff', 54);
+  addBtn(762,  552, 118, 132, 'PULAR',  6, 'rgba(21,101,192,0.70)', '#ffffff', 27);
+  addBtn(896,  552, 118, 132, 'ABAIXAR', 5, 'rgba(106,27,154,0.70)', '#ffffff', 24);
+  addBtn(1030, 552, 104, 132, 'SOCO',   3, 'rgba(198,40,40,0.70)', '#ffffff', 28);
+  addBtn(1148, 552, 104, 132, 'CHUTE',  4, 'rgba(239,108,0,0.70)', '#ffffff', 26);
+}
+
+function panel(x, y, w, h) {
+  ctx.fillStyle = 'rgba(255,248,225,0.90)';
+  roundRectPath(x, y, w, h, 26); ctx.fill();
+  ctx.strokeStyle = '#6d4c41'; ctx.lineWidth = 5;
+  roundRectPath(x, y, w, h, 26); ctx.stroke();
+}
+function drawFighterPreview() {
+  const a = new Fighter(); a.reset(215, 1);
+  const b = new Fighter(); b.reset(1065, -1);
+  drawFighter(a, '#ffffff', '#111111', true);
+  drawFighter(b, '#37474f', '#b71c1c', false);
+}
+function drawMenu() {
+  drawFighterPreview();
+  panel(340, 238, 600, 404);
+  text('DOJO FENIX', 640, 322, 64, '#b71c1c', 'center', true);
+  text('Sensei Genesio', 640, 366, 34, '#4e342e', 'center', true);
+  text('Vença os 5 desafiantes do dojo!', 640, 408, 27, '#5d4037', 'center', false);
+  addBtn(490, 434, 300, 72, 'LUTAR', 10, '#b71c1c', '#ffffff', 34);
+  addBtn(490, 522, 300, 64, 'COMO JOGAR', 11, '#4e342e', '#ffffff', 28);
+  addBtn(490, 598, 144, 44, soundOn ? 'SOM: LIG' : 'SOM: DESL', 12, '#78909c', '#ffffff', 21);
+  addBtn(646, 598, 144, 44, 'VITÓRIAS: ' + totalWins, 13, '#78909c', '#ffffff', 19);
+}
+function drawHow() {
+  panel(240, 150, 800, 500);
+  text('COMO JOGAR', 640, 222, 48, '#b71c1c', 'center', true);
+  const lines = [
+    '◀ ▶  (esquerda)  —  mover o lutador',
+    'SOCO  —  rápido e curto, 6 de dano',
+    'CHUTE  —  mais forte e longo, 11 de dano',
+    'ABAIXAR  —  abaixa e DEFENDE (dano cai 80%)',
+    'PULAR  —  pula por cima de chutes',
+    '',
+    'Cada luta: melhor de 3 rounds, 60s por round.',
+    'Vença para desbloquear o próximo desafiante.',
+    'O último é o Mestre Sombra. Boa luta, faixa preta!'
+  ];
+  lines.forEach((s, i) => textFit(s, 640, 272 + i * 37, 760, 29, '#3e2723', 'center', false));
+  addBtn(510, 588, 260, 52, 'VOLTAR', 20, '#4e342e', '#ffffff', 28);
+}
+function drawSelect() {
+  panel(190, 150, 900, 500);
+  text('ESCOLHA O DESAFIANTE', 640, 222, 44, '#b71c1c', 'center', true);
+  foes.forEach((o, i) => {
+    const y = 252 + i * 72;
+    const open = i <= unlocked;
+    addBtn(300, y, 680, 60, (open ? '' : '🔒 ') + (i + 1) + '. ' + o.name + ' — ' + o.belt,
+      30 + i, open ? '#6d4c41' : '#b0bec5', '#ffffff', 29);
+  });
+  addBtn(510, 618, 260, 44, 'VOLTAR', 20, '#4e342e', '#ffffff', 24);
+}
+function drawPause() {
+  rect(0, 0, 1280, 720, 'rgba(0,0,0,0.60)');
+  panel(440, 200, 400, 330);
+  text('PAUSA', 640, 272, 50, '#b71c1c', 'center', true);
+  addBtn(510, 300, 260, 60, 'CONTINUAR', 40, '#2e7d32', '#ffffff', 28);
+  addBtn(510, 376, 260, 60, 'REINICIAR LUTA', 41, '#ef6c00', '#ffffff', 26);
+  addBtn(510, 452, 260, 60, 'MENU', 42, '#4e342e', '#ffffff', 28);
+}
+function drawResult() {
+  drawFighterPreview();
+  panel(330, 220, 620, 420);
+  if (playerWonFight) {
+    text('VITÓRIA!', 640, 312, 62, '#2e7d32', 'center', true);
+    text('Você venceu ' + foes[foeIndex].name + '!', 640, 362, 32, '#3e2723', 'center', true);
+    text(foeIndex < foes.length - 1 ? 'Próximo desafiante desbloqueado!' : '', 640, 404, 28, '#5d4037', 'center', false);
+    if (foeIndex < foes.length - 1) addBtn(470, 436, 340, 66, 'PRÓXIMA LUTA', 50, '#b71c1c', '#ffffff', 30);
+  } else {
+    text('DERROTA', 640, 312, 62, '#b71c1c', 'center', true);
+    textFit(foes[foeIndex].name + ': "' + foes[foeIndex].quote + '"', 640, 362, 580, 27, '#3e2723', 'center', false);
+    text('Levante, faixa preta. Tente de novo!', 640, 404, 28, '#5d4037', 'center', false);
+    addBtn(470, 436, 340, 66, 'REVANCHE', 51, '#b71c1c', '#ffffff', 30);
+  }
+  addBtn(470, 518, 164, 56, 'LUTAS', 52, '#4e342e', '#ffffff', 26);
+  addBtn(646, 518, 164, 56, 'MENU', 42, '#4e342e', '#ffffff', 26);
+}
+function drawChampion() {
+  const cols = ['#ffca28', '#ef5350', '#66bb6a', '#42a5f5'];
+  for (let i = 0; i < 40; i++) {
+    const cx = (i * 173 + Math.floor(time * 90)) % 1280;
+    const cy = (i * 97 + Math.floor(time * 160)) % 560;
+    rect(cx, cy, 12, 7, cols[i % 4]);
+  }
+  drawFighterPreview();
+  panel(280, 205, 720, 440);
+  drawFlame(640, 282, 1.1);
+  textFit('CAMPEÃO DO DOJO FENIX!', 640, 368, 680, 50, '#b71c1c', 'center', true);
+  text('Você venceu todos os desafiantes,', 640, 416, 30, '#3e2723', 'center', false);
+  text('inclusive o Mestre Sombra!', 640, 452, 30, '#3e2723', 'center', false);
+  textFit('Homenagem ao Sensei Genesio e ao Dojo Fenix.', 640, 502, 680, 28, '#6d4c41', 'center', true);
+  text('Oss!', 640, 540, 34, '#b71c1c', 'center', true);
+  addBtn(470, 564, 340, 60, 'MENU', 42, '#b71c1c', '#ffffff', 30);
+}
+
+function draw() {
+  btns = [];
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - 0.5) * shake * 2, (Math.random() - 0.5) * shake * 2);
+  drawDojo();
+  if (state === FIGHT || state === PAUSE) {
+    drawFighter(enemy, foes[foeIndex].kimono, foes[foeIndex].beltColor, false);
+    drawFighter(player, '#ffffff', '#111111', true);
+    parts.forEach(q => circle(q.x, q.y, 7, q.color));
+    drawHud();
+    drawControls();
+    if (banner) {
+      text(banner, 644, 394, 84, '#3e2723', 'center', true);
+      text(banner, 640, 390, 84, '#ffca28', 'center', true);
+    }
+    if (state === PAUSE) drawPause();
+  }
+  else if (state === MENU) drawMenu();
+  else if (state === HOW) drawHow();
+  else if (state === SELECT) drawSelect();
+  else if (state === RESULT) drawResult();
+  else if (state === CHAMPION) drawChampion();
+  ctx.restore();
+  if (flashT > 0) rect(0, 0, W, H, 'rgba(255,255,255,0.20)');
+}
+
+let lastTs = 0;
+function frame(ts) {
+  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+  lastTs = ts;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- entrada: multitouch (Pointer Events) + teclado ----------
+const activePointers = new Map(); // pointerId -> btnId (segurar)
+function toGame(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) * W / r.width,
+    y: (e.clientY - r.top) * H / r.height
+  };
+}
+function btnAt(x, y) {
+  for (let i = btns.length - 1; i >= 0; i--) {
+    const b = btns[i];
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+  }
+  return null;
+}
+function refreshHeld() {
+  kLeft = kRight = kCrouch = false;
+  pressedIds.clear();
+  activePointers.forEach(id => {
+    pressedIds.add(id);
+    if (id === 1) kLeft = true;
+    else if (id === 2) kRight = true;
+    else if (id === 5) kCrouch = true;
+  });
+  if (keys.left)  { kLeft = true;  pressedIds.add(1); }
+  if (keys.right) { kRight = true; pressedIds.add(2); }
+  if (keys.down)  { kCrouch = true; pressedIds.add(5); }
+}
+function pressAction(id) {
+  if (state !== FIGHT) return;
+  if (id === 3) { if (player.startAttack(1)) sfx.swing(); }
+  else if (id === 4) { if (player.startAttack(2)) sfx.swing(); }
+  else if (id === 6) { if (player.jump()) sfx.jump(); }
+  else if (id === 90) state = PAUSE;
+  else if (id === 91) { soundOn = !soundOn; save(); }
+}
+function onButton(id) {
+  sfx.click();
+  if (id === 10) state = SELECT;
+  else if (id === 11) state = HOW;
+  else if (id === 12) { soundOn = !soundOn; save(); }
+  else if (id === 20) state = MENU;
+  else if (id >= 30 && id < 35) { const i = id - 30; if (i <= unlocked) startFight(i); }
+  else if (id === 40) state = FIGHT;
+  else if (id === 41) startFight(foeIndex);
+  else if (id === 42) state = MENU;
+  else if (id === 50) startFight(foeIndex + 1);
+  else if (id === 51) startFight(foeIndex);
+  else if (id === 52) state = SELECT;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  ensureAudio();
+  const p = toGame(e), b = btnAt(p.x, p.y);
+  if (!b) return;
+  if (state === FIGHT) {
+    activePointers.set(e.pointerId, b.id);
+    refreshHeld();
+    pressAction(b.id);
+  } else {
+    pressedIds.add(b.id);
+    onButton(b.id);
+    setTimeout(() => pressedIds.delete(b.id), 120);
+  }
+}, { passive: false });
+
+canvas.addEventListener('pointermove', e => {
+  if (!activePointers.has(e.pointerId)) return;
+  e.preventDefault();
+  const p = toGame(e), b = btnAt(p.x, p.y);
+  const cur = activePointers.get(e.pointerId);
+  // deslizar entre ◀ ▶ ABAIXAR troca o botão segurado; ações não disparam de novo
+  if (b && (b.id === 1 || b.id === 2 || b.id === 5) && b.id !== cur) {
+    activePointers.set(e.pointerId, b.id);
+    refreshHeld();
+  } else if (!b && (cur === 1 || cur === 2 || cur === 5)) {
+    activePointers.delete(e.pointerId);
+    refreshHeld();
+  }
+}, { passive: false });
+
+function pointerEnd(e) {
+  if (activePointers.delete(e.pointerId)) refreshHeld();
+}
+canvas.addEventListener('pointerup', pointerEnd);
+canvas.addEventListener('pointercancel', pointerEnd);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault());
+
+const keys = { left:false, right:false, down:false };
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowleft','arrowright','arrowup','arrowdown',' '].includes(k)) e.preventDefault();
+  ensureAudio();
+  if (e.repeat) return;
+  if (k === 'arrowleft' || k === 'a') keys.left = true;
+  else if (k === 'arrowright' || k === 'd') keys.right = true;
+  else if (k === 'arrowdown' || k === 's') keys.down = true;
+  else if (k === 'arrowup' || k === 'w' || k === ' ') pressAction(6);
+  else if (k === 'j' || k === 'z') pressAction(3);
+  else if (k === 'k' || k === 'x') pressAction(4);
+  else if (k === 'm') { soundOn = !soundOn; save(); }
+  else if (k === 'p' || k === 'escape') {
+    if (state === FIGHT) state = PAUSE;
+    else if (state === PAUSE) state = FIGHT;
+  }
+  else if (k === 'enter' && state === MENU) state = SELECT;
+  refreshHeld();
+});
+window.addEventListener('keyup', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft' || k === 'a') keys.left = false;
+  else if (k === 'arrowright' || k === 'd') keys.right = false;
+  else if (k === 'arrowdown' || k === 's') keys.down = false;
+  refreshHeld();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && state === FIGHT) state = PAUSE;
+  activePointers.clear();
+  keys.left = keys.right = keys.down = false;
+  refreshHeld();
+});
+
+// ---------- dica de instalação (Safari iPhone, fora da tela de início) ----------
+(function () {
+  const standalone = window.navigator.standalone === true ||
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches;
+  const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const el = document.getElementById('instalar');
+  if (iOS && !standalone && !store.get('dicaVista', false)) {
+    el.style.display = 'block';
+    const hide = () => { el.style.display = 'none'; store.set('dicaVista', true); };
+    el.addEventListener('click', hide);
+    setTimeout(hide, 14000);
+  }
+})();
+
+// ---------- offline ----------
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+}
+
+// acesso para testes automatizados locais
+window.__dojo = {
+  get state() { return state; }, set state(v) { state = v; },
+  player, enemy, foes, startFight, update, draw,
+  get unlocked() { return unlocked; }, get totalWins() { return totalWins; },
+  setHeld(l, r, c) { kLeft = l; kRight = r; kCrouch = c; },
+  press: pressAction, button: onButton,
+  setIntro(v) { introT = v; }
+};
+</script>
+</body>
+</html>
